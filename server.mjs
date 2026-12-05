@@ -2,7 +2,7 @@ import {createServer} from "node:http";
 import {Readable} from "node:stream";
 import {pipeline} from "node:stream/promises";
 import {Catalog, Problem, readJson} from "./catalog.mjs";
-import {liteLLMReady, managedGoogle, routePlan} from "./routing.mjs";
+import {liteLLMModels, liteLLMReady, managedGoogle, routePlan} from "./routing.mjs";
 
 const catalog = new Catalog({
   bucket: process.env.CATALOG_BUCKET ?? "",
@@ -23,12 +23,18 @@ async function body(request, limit) {
 
 async function handle(request, response) {
   const {url, method} = request;
-  if (method === "GET" && url === "/healthz") {
+  if (method === "GET" && ["/health", "/healthz"].includes(url)) {
     return json(response, 200, {service: "atherial-routing", status: "running"});
   }
   if (method === "GET" && url === "/internal/litellm/readiness") {
     const ready = await liteLLMReady();
     return json(response, ready ? 200 : 503, {status: ready ? "ready" : "unavailable"});
+  }
+  if (method === "GET" && url === "/internal/litellm/models") {
+    const [release, deployed] = await Promise.all([catalog.current(), liteLLMModels()]);
+    const aliases = new Set(deployed);
+    const count = [...release.routes.values()].filter(alias => aliases.has(alias)).length;
+    return json(response, 200, {run_id: release.client.run_id, registered: count, expected: release.routes.size});
   }
   if (method === "GET" && url === "/app/models/on-demand/current") {
     return json(response, 200, (await catalog.current()).client);

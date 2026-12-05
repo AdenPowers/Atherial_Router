@@ -10,9 +10,11 @@ Configuration
 | `CATALOG_PREFIX` | Prefix containing matching `client.json` and `litellm.json` |
 | `BILLING_ORIGIN` | Existing account, wallet and Google billing service HTTPS origin |
 | `LITELLM_ORIGIN` | Private LiteLLM HTTPS origin including its app prefix, when configured |
-| `LITELLM_ROUTER_KEY` | Optional Secret Manager reference for LiteLLM readiness |
+| `LITELLM_ROUTER_KEY` | Secret Manager reference to a LiteLLM key limited to `GET /v1/models` |
 
 The Aggregation job can send `POST /internal/catalog/refresh` with `{"run_id":"…"}` after it writes both projections. If the job and router use different service identities, grant the job Cloud Run Invoker on Routing. Routing also reads the latest release on demand with a 30-second cache.
+
+`GET /internal/litellm/readiness` checks the database connection. `GET /internal/litellm/models` counts registered LiteLLM aliases in the current release using the discovery key.
 
 Cloud Run service callers authenticate in `X-Serverless-Authorization`. The Google invocation and poll endpoints forward the user's established account bearer in `Authorization` to Wallet using fixed paths. A user-facing gateway must validate the desktop identity before issuing its own service-to-service request. Never distribute the service identity or supplier credentials with the desktop app.
 

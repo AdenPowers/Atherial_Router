@@ -47,17 +47,32 @@ export async function managedGoogle(path, request, body, origin = process.env.BI
   });
 }
 
-export async function liteLLMReady() {
+async function liteLLM(path, key) {
   const service = process.env.LITELLM_ORIGIN;
   if (!service) throw new Problem(503, "litellm_unconfigured");
   const base = new URL(service);
   if (base.protocol !== "https:") throw new Error("LiteLLM transport must use HTTPS");
   const identity = await serviceIdentity(base.origin);
   const prefix = base.pathname.replace(/\/$/, "");
-  const url = new URL(prefix + "/health/readiness", base);
+  const url = new URL(prefix + path, base);
   const headers = {"X-Serverless-Authorization": "Bearer " + identity};
-  if (process.env.LITELLM_ROUTER_KEY) headers.Authorization = "Bearer " + process.env.LITELLM_ROUTER_KEY;
-  const response = await fetch(url, {headers, redirect: "error", signal: AbortSignal.timeout(7000)});
-  await response.body?.cancel();
-  return response.ok;
+  if (key) headers.Authorization = "Bearer " + key;
+  const response = await fetch(url, {headers, redirect: "error", signal: AbortSignal.timeout(20000)});
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Problem(503, "litellm_unavailable");
+  }
+  return response.json();
+}
+
+export async function liteLLMReady() {
+  return (await liteLLM("/health/readiness")).db === "connected";
+}
+
+export async function liteLLMModels() {
+  const key = process.env.LITELLM_ROUTER_KEY;
+  if (!key) throw new Problem(503, "litellm_discovery_unconfigured");
+  const value = await liteLLM("/v1/models", key);
+  if (!Array.isArray(value.data)) throw new Problem(503, "litellm_model_list_invalid");
+  return value.data.map(entry => entry.id);
 }
