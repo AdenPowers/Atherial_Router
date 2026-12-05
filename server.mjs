@@ -1,4 +1,5 @@
 import {createServer} from "node:http";
+import {cashBalance, cashOperator} from "./cash.mjs";
 import {financePage} from "./finance.mjs";
 import {Readable} from "node:stream";
 import {pipeline} from "node:stream/promises";
@@ -27,7 +28,9 @@ async function handle(request, response) {
   const address = new URL(url, "http://routing.internal");
   if (method === "GET" && ["/finance", "/finance/"].includes(address.pathname)) {
     const query = (address.searchParams.get("q") ?? "").slice(0, 100);
-    const html = await financePage({catalog, liteLLMReady, liteLLMModels}, query);
+    const operator = await cashOperator(request.headers.authorization);
+    const html = await financePage({catalog, liteLLMReady, liteLLMModels,
+                                    cash: operator ? cashBalance : undefined}, query);
     response.writeHead(200, {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "private, no-store",

@@ -1,15 +1,24 @@
 const integer = new Intl.NumberFormat("en-US");
 const escape = value => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;")
   .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+const cashLines = values => values.filter(item =>
+  /^[a-z]{3}$/.test(item.currency) && Number.isSafeInteger(item.amount)).map(item => {
+  const currency = item.currency.toUpperCase();
+  const units = new Intl.NumberFormat("en-US", {style: "currency", currency, currencyDisplay: "code"});
+  // Stripe represents ISK and UGX with two decimal places for compatibility.
+  const digits = ["ISK", "UGX"].includes(currency) ? 2 : units.resolvedOptions().maximumFractionDigits;
+  return escape(units.format(item.amount / 10 ** digits));
+}).join(" · ") || "No amounts reported";
 const count = value => Number.isInteger(value) ? integer.format(value) : "Unavailable";
 
 async function readResult(task) {
   try { return await task(); } catch { return null; }
 }
 
-export async function financePage({catalog, liteLLMReady, liteLLMModels}, query) {
-  const [release, postgres, deployments] = await Promise.all([
+export async function financePage({catalog, liteLLMReady, liteLLMModels, cash}, query) {
+  const [release, postgres, deployments, balance] = await Promise.all([
     readResult(() => catalog.current()), readResult(liteLLMReady), readResult(liteLLMModels),
+    cash ? readResult(cash) : null,
   ]);
   const registered = new Set(deployments ?? []);
   const offerings = [...(release?.models.values() ?? [])];
@@ -34,7 +43,7 @@ header{display:flex;justify-content:space-between;align-items:end;gap:16px;margi
 h1{font-size:34px;line-height:1.15;margin:0}h2{font-size:20px;margin:0}
 .identity,small,label{color:#a3afbe}.metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:18px}
 article,section{background:#151b23;border:1px solid #293443;border-radius:12px;padding:18px}
-article span{display:block;color:#a3afbe}article strong{display:block;font-size:clamp(19px,3.1vw,31px);margin-top:7px}
+.cash{display:flex;gap:22px;flex-wrap:wrap;margin:12px 0 0}.cash dt{color:#a3afbe}.cash dd{margin:5px 0 0;font-weight:600}article span{display:block;color:#a3afbe}article strong{display:block;font-size:clamp(19px,3.1vw,31px);margin-top:7px}
 section{margin-bottom:18px}p{color:#a3afbe;line-height:1.5;margin-bottom:0}.toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
 form{display:flex;align-items:center;gap:8px}input,button{font:inherit;background:#0c1218;border:1px solid #394653;border-radius:7px;color:inherit;padding:8px 12px}button{background:#222e3b;cursor:pointer}input{width:min(260px,46vw)}
 table{border-collapse:collapse;width:100%;margin-top:16px;text-align:left}
@@ -47,7 +56,10 @@ tbody tr:last-child td{border-bottom:none}@media(max-width:520px){main{padding:2
 <article><span>Registered with LiteLLM</span><strong>${info}</strong></article>
 <article><span>LiteLLM database</span><strong>${database}</strong></article>
 </div>
-<section><h2>Cash and customer balances</h2><p>Balance reporting is awaiting its Google Cloud billing connection.</p></section>
+${cash ? `<section><h2>Stripe cash balance</h2>${balance ? `<dl class="cash">
+<div><dt>Available</dt><dd>${cashLines(balance.available)}</dd></div>
+<div><dt>Pending</dt><dd>${cashLines(balance.pending)}</dd></div>
+</dl>` : "<p>The live Stripe cash balance is temporarily unavailable.</p>"}</section>` : ""}
 <section><div class="toolbar"><h2>LiteLLM model directory</h2>
 <form action="/finance" method="get"><label for="model">Find a model</label>
 <input type="search" name="q" id="model" value="${escape(query)}"><button>Search</button></form></div>

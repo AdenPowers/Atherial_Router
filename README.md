@@ -10,6 +10,8 @@ Configuration
 | `CATALOG_PREFIX` | Prefix containing matching `client.json` and `litellm.json` |
 | `BILLING_ORIGIN` | Existing account, wallet and Google billing service HTTPS origin |
 | `LITELLM_ORIGIN` | Private LiteLLM HTTPS origin including its app prefix, when configured |
+| `FINANCE_STRIPE_KEY` | Secret Manager reference used for live Stripe balance reads |
+| `FINANCE_OPERATOR_SUBJECT` and `FINANCE_OPERATOR_AUDIENCE` | Google ID-token claims permitted to view cash balances |
 | `LITELLM_ROUTER_KEY` | Secret Manager reference to a LiteLLM key limited to `GET /v1/models` |
 
 The Aggregation job can send `POST /internal/catalog/refresh` with `{"run_id":"…"}` after it writes both projections. If the job and router use different service identities, grant the job Cloud Run Invoker on Routing. Routing also reads the latest release on demand with a 30-second cache.
