@@ -16,6 +16,8 @@ The Aggregation job can send `POST /internal/catalog/refresh` with `{"run_id":"â
 
 `GET /internal/litellm/readiness` checks the database connection. `GET /internal/litellm/models` counts registered LiteLLM aliases in the current release using the discovery key.
 
+The Monitor Finance tab loads the IAM-protected `GET /finance` page using the local Google Cloud operator session. It shows PostgreSQL readiness and filters the registered LiteLLM directory without an additional LiteLLM login.
+
 Cloud Run service callers authenticate in `X-Serverless-Authorization`. The Google invocation and poll endpoints forward the user's established account bearer in `Authorization` to Wallet using fixed paths. A user-facing gateway must validate the desktop identity before issuing its own service-to-service request. Never distribute the service identity or supplier credentials with the desktop app.
 
 `POST /app/inference/plan` accepts the catalog ID, a UUID request ID, the operation as listed in the catalog tasks, an input object and settings. The response identifies the supplier, the catalog release, and the matching LiteLLM alias when available. The plan does not invoke a model. Enabled non-Google operations need wallet reservation, request deduplication, provider-usage settlement, and an output contract before they can be submitted.

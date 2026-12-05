@@ -1,4 +1,5 @@
 import {createServer} from "node:http";
+import {financePage} from "./finance.mjs";
 import {Readable} from "node:stream";
 import {pipeline} from "node:stream/promises";
 import {Catalog, Problem, readJson} from "./catalog.mjs";
@@ -23,6 +24,19 @@ async function body(request, limit) {
 
 async function handle(request, response) {
   const {url, method} = request;
+  const address = new URL(url, "http://routing.internal");
+  if (method === "GET" && ["/finance", "/finance/"].includes(address.pathname)) {
+    const query = (address.searchParams.get("q") ?? "").slice(0, 100);
+    const html = await financePage({catalog, liteLLMReady, liteLLMModels}, query);
+    response.writeHead(200, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    });
+    response.end(html);
+    return;
+  }
   if (method === "GET" && ["/health", "/healthz"].includes(url)) {
     return json(response, 200, {service: "atherial-routing", status: "running"});
   }
