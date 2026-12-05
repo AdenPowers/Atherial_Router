@@ -52,7 +52,7 @@ async function liteLLM(path, key) {
   if (!service) throw new Problem(503, "litellm_unconfigured");
   const base = new URL(service);
   if (base.protocol !== "https:") throw new Error("LiteLLM transport must use HTTPS");
-  const identity = await serviceIdentity(base.origin);
+  const identity = await serviceIdentity(process.env.LITELLM_IAM_AUDIENCE || base.origin);
   const prefix = base.pathname.replace(/\/$/, "");
   const url = new URL(prefix + path, base);
   const headers = {"X-Serverless-Authorization": "Bearer " + identity};

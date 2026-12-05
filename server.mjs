@@ -1,15 +1,16 @@
 import {createServer} from "node:http";
-import {cashBalance, cashOperator} from "./cash.mjs";
-import {financePage} from "./finance.mjs";
+import {originalFinance} from "./finance-runtime.mjs";
 import {Readable} from "node:stream";
 import {pipeline} from "node:stream/promises";
 import {Catalog, Problem, readJson} from "./catalog.mjs";
+import {googleIdentity} from "./cash.mjs";
 import {liteLLMModels, liteLLMReady, managedGoogle, routePlan} from "./routing.mjs";
 
 const catalog = new Catalog({
   bucket: process.env.CATALOG_BUCKET ?? "",
   prefix: process.env.CATALOG_PREFIX ?? "Models/HostedCatalog",
 });
+const finance = originalFinance(catalog);
 
 function json(response, code, value) {
   response.writeHead(code, {"Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"});
@@ -23,31 +24,46 @@ async function body(request, limit) {
   return readJson(request, limit);
 }
 
+async function requireInternalIdentity(request, subjects) {
+  const authorization = request.headers["x-atheria-internal-identity"] ?? request.headers.authorization;
+  if (await googleIdentity(authorization, {
+    audience: process.env.ROUTING_PUBLIC_ORIGIN,
+    subject: subjects[0],
+  })) return;
+  if (subjects[1] && await googleIdentity(authorization, {
+    audience: process.env.FINANCE_OPERATOR_AUDIENCE,
+    subject: subjects[1],
+    verifiedEmail: true,
+  })) return;
+  throw new Problem(401, "internal_identity_required");
+}
+
 async function handle(request, response) {
   const {url, method} = request;
-  const address = new URL(url, "http://routing.internal");
-  if (method === "GET" && ["/finance", "/finance/"].includes(address.pathname)) {
-    const query = (address.searchParams.get("q") ?? "").slice(0, 100);
-    const operator = await cashOperator(request.headers["x-atheria-operator-identity"]);
-    const html = await financePage({catalog, liteLLMReady, liteLLMModels,
-                                    cash: operator ? cashBalance : undefined}, query);
-    response.writeHead(200, {
-      "Content-Type": "text/html; charset=utf-8",
-      "Cache-Control": "private, no-store",
-      "X-Content-Type-Options": "nosniff",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+  const address = new URL(url, process.env.ROUTING_PUBLIC_ORIGIN || "https://routing.internal");
+  if (address.pathname === "/finance" || address.pathname.startsWith("/finance/")) {
+    const incoming = new Request(address, {method, headers: new Headers(request.headers),
+      ...(!["GET", "HEAD"].includes(method) ? {body: Readable.toWeb(request), duplex: "half"} : {}),
     });
-    response.end(html);
+    const page = await finance(incoming);
+    const headers = Object.fromEntries(page.headers);
+    const cookies = page.headers.getSetCookie();
+    if (cookies.length) headers["set-cookie"] = cookies;
+    response.writeHead(page.status, headers);
+    if (page.body && method !== "HEAD") await pipeline(Readable.fromWeb(page.body), response);
+    else response.end();
     return;
   }
   if (method === "GET" && ["/health", "/healthz"].includes(url)) {
     return json(response, 200, {service: "atherial-routing", status: "running"});
   }
   if (method === "GET" && url === "/internal/litellm/readiness") {
+    await requireInternalIdentity(request, [process.env.CATALOG_PUBLISHER_SUBJECT, process.env.FINANCE_OPERATOR_SUBJECT]);
     const ready = await liteLLMReady();
     return json(response, ready ? 200 : 503, {status: ready ? "ready" : "unavailable"});
   }
   if (method === "GET" && url === "/internal/litellm/models") {
+    await requireInternalIdentity(request, [process.env.CATALOG_PUBLISHER_SUBJECT, process.env.FINANCE_OPERATOR_SUBJECT]);
     const [release, deployed] = await Promise.all([catalog.current(), liteLLMModels()]);
     const aliases = new Set(deployed);
     const count = [...release.routes.values()].filter(alias => aliases.has(alias)).length;
@@ -57,11 +73,31 @@ async function handle(request, response) {
     return json(response, 200, (await catalog.current()).client);
   }
   if (method === "POST" && url === "/internal/catalog/refresh") {
+    await requireInternalIdentity(request, [process.env.CATALOG_PUBLISHER_SUBJECT]);
     const {run_id} = await body(request, 4096);
     if (typeof run_id !== "string" || !run_id) throw new Problem(400, "run_id_required");
     const {client, routes} = await catalog.current(true);
     if (run_id !== client.run_id) throw new Problem(409, "catalog_run_changed");
     return json(response, 200, {run_id, model_count: client.model_count, litellm_routes: routes.size});
+  }
+  if (method === "POST" && url === "/internal/catalog/collect") {
+    await requireInternalIdentity(request, [process.env.CATALOG_SCHEDULER_SUBJECT]);
+    const origin = process.env.CATALOG_AGGREGATION_ORIGIN;
+    const key = process.env.FINANCE_CONTROL_KEY?.trim();
+    if (!origin || !key) throw new Problem(503, "catalog_dispatch_unconfigured");
+    const target = new URL("/models/catalog/start", origin);
+    if (target.protocol !== "https:" || !target.hostname.endsWith(".run.app")) {
+      throw new Problem(503, "catalog_dispatch_unconfigured");
+    }
+    const started = await fetch(target, {
+      method: "POST", headers: {"X-CtrlHub-Secret": key},
+      redirect: "error", signal: AbortSignal.timeout(25_000),
+    });
+    const status = started.status;
+    const result = await started.json().catch(() => ({}));
+    if (status === 409) return json(response, 200, {state: "collection_already_active"});
+    if (!started.ok) throw new Problem(502, "aggregation_start_failed");
+    return json(response, 200, {state: "collection_accepted", run_id: result.run_id ?? null});
   }
   if (method === "POST" && url === "/app/inference/plan") {
     const input = await body(request, 1024 * 1024);

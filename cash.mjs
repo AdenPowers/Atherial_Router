@@ -23,9 +23,7 @@ async function signingKey(id) {
   return googleKeys.keys.get(id);
 }
 
-export async function cashOperator(authorization) {
-  const audience = process.env.FINANCE_OPERATOR_AUDIENCE;
-  const subject = process.env.FINANCE_OPERATOR_SUBJECT;
+export async function googleIdentity(authorization, {audience, subject, verifiedEmail = false}) {
   if (!audience || !subject || typeof authorization !== "string" || authorization.length > 8192) return false;
   const jwt = /^Bearer ([\w-]+)\.([\w-]+)\.([\w-]+)$/.exec(authorization);
   if (!jwt) return false;
@@ -35,7 +33,7 @@ export async function cashOperator(authorization) {
     const claims = JSON.parse(Buffer.from(payload, "base64url"));
     const now = Math.floor(Date.now() / 1000);
     if (header.alg !== "RS256" || !issuer.has(claims.iss) || claims.aud !== audience ||
-        claims.sub !== subject || claims.email_verified !== true ||
+        claims.sub !== subject || (verifiedEmail && claims.email_verified !== true) ||
         !Number.isSafeInteger(claims.iat) || claims.iat > now + 30 ||
         !Number.isSafeInteger(claims.exp) || claims.exp <= now) return false;
     const key = await signingKey(header.kid);

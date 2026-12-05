@@ -26,7 +26,7 @@ export class Problem extends Error {
   }
 }
 
-async function storageToken() {
+export async function storageToken() {
   const answer = await fetch(metadata + "/token", {headers: metadataHeaders, signal: AbortSignal.timeout(3000)});
   if (!answer.ok) throw new Error("Storage identity unavailable");
   return (await answer.json()).access_token;
