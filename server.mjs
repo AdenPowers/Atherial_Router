@@ -28,7 +28,7 @@ async function handle(request, response) {
   const address = new URL(url, "http://routing.internal");
   if (method === "GET" && ["/finance", "/finance/"].includes(address.pathname)) {
     const query = (address.searchParams.get("q") ?? "").slice(0, 100);
-    const operator = await cashOperator(request.headers.authorization);
+    const operator = await cashOperator(request.headers["x-atheria-operator-identity"]);
     const html = await financePage({catalog, liteLLMReady, liteLLMModels,
                                     cash: operator ? cashBalance : undefined}, query);
     response.writeHead(200, {

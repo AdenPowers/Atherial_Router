@@ -18,7 +18,7 @@ The Aggregation job can send `POST /internal/catalog/refresh` with `{"run_id":"â
 
 `GET /internal/litellm/readiness` checks the database connection. `GET /internal/litellm/models` counts registered LiteLLM aliases in the current release using the discovery key.
 
-The Monitor Finance tab loads the IAM-protected `GET /finance` page using the local Google Cloud operator session. It shows PostgreSQL readiness and filters the registered LiteLLM directory without an additional LiteLLM login.
+The Monitor Finance tab loads the IAM-protected `GET /finance` page using the local Google Cloud operator session. It shows PostgreSQL readiness and filters the registered LiteLLM directory without an additional LiteLLM login. Monitor also sends the signed Google operator token in `X-Atheria-Operator-Identity` so Routing can verify the operator separately before fetching the Stripe balance. Cloud Run processes the `Authorization` header for service access.
 
 Cloud Run service callers authenticate in `X-Serverless-Authorization`. The Google invocation and poll endpoints forward the user's established account bearer in `Authorization` to Wallet using fixed paths. A user-facing gateway must validate the desktop identity before issuing its own service-to-service request. Never distribute the service identity or supplier credentials with the desktop app.
 
