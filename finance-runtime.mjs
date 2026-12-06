@@ -2,7 +2,7 @@ import {FinanceStorage} from "./finance-storage.mjs";
 import {authorized, handleFinance} from "./legacy-finance/finance.js";
 import {validateManifest} from "./legacy-finance/supplier-manifest.js";
 import {liteLLMPrefix} from "./legacy-finance/webview-bridge.js";
-import {liteLLMTransportHeaders} from "./litellm-transport.mjs";
+import {isEmbeddedLiteLLM, liteLLMTransportHeaders, waitForEmbeddedLiteLLM} from "./litellm-transport.mjs";
 
 const origin = () => new URL(process.env.LITELLM_ORIGIN);
 const previousOrigin = process.env.LITELLM_PREVIOUS_UI_ORIGIN;
@@ -14,6 +14,10 @@ async function upstream(request) {
     headers.delete(name);
   }
   const base = origin();
+  if (isEmbeddedLiteLLM(base) && request.method === "GET" && incoming.pathname === liteLLMPrefix + "/health/readiness") {
+    const ready = await waitForEmbeddedLiteLLM(base, 58_000);
+    return Response.json({db: ready ? "connected" : "unavailable"}, {status: ready ? 200 : 503});
+  }
   await liteLLMTransportHeaders(base, headers);
   const method = request.method;
   const target = new URL(incoming.pathname + incoming.search, base);

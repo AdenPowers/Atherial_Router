@@ -53,14 +53,14 @@ async function bodyJSON(request){
  let raw;try{raw=await limitedGoogleBody(request,2048);}catch{stop(413,'login_too_large');}
  try{return JSON.parse(raw);}catch{stop(400,'invalid_json');}
 }
-export async function cached(key,loader,ttl=60000,now=Date.now()){
+export async function cached(key,loader,ttl=60000,now=Date.now(),errorTtl=30000){
  let entry=cache.get(key);
  if(entry?.pending)return structuredClone(await entry.pending);
  if(entry&&now<entry.next)return structuredClone(entry.snapshot);
  if(!entry){entry={};cache.set(key,entry);if(cache.size>100)cache.delete(cache.keys().next().value);}
  entry.pending=(async()=>{
   try{const value=await loader();entry.snapshot={value,checked_at:new Date().toISOString(),stale:false,error:null};entry.next=Date.now()+ttl;}
-  catch(error){entry.snapshot={value:entry.snapshot?.value??null,checked_at:entry.snapshot?.checked_at??null,stale:true,error:{status:error.status||null,code:error instanceof ReportError?error.message:'source_read_failed'}};entry.next=Date.now()+30000;}
+  catch(error){entry.snapshot={value:entry.snapshot?.value??null,checked_at:entry.snapshot?.checked_at??null,stale:true,error:{status:error.status||null,code:error instanceof ReportError?error.message:'source_read_failed'}};entry.next=Date.now()+errorTtl;}
   return entry.snapshot;
  })();try{return structuredClone(await entry.pending);}finally{delete entry.pending;}
 }
@@ -231,7 +231,7 @@ export async function handleFinance(request,env,fetcher=fetch){
     const value=await upstream.json().catch(()=>null);
     if(!upstream.ok||value?.db!=='connected')stop(503,'litellm_unavailable');
     return true;
-   },12000);
+   },12000,Date.now(),1200);
    return health.error?json({error:'litellm_unavailable'},503):json({ready:true});
   }
   if(path==='/finance/inference/api/capacity-probe'){

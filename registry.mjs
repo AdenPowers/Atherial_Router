@@ -1,5 +1,6 @@
 import {createHash} from "node:crypto";
 import {Problem} from "./catalog.mjs";
+import {isEmbeddedLiteLLM, waitForEmbeddedLiteLLM} from "./litellm-transport.mjs";
 
 const suppliers = {
   OpenRouter: {provider: "openrouter", credentials: {api_key: "os.environ/OPENROUTER_API_KEY"}},
@@ -48,8 +49,13 @@ export function registryDeployment(row, settings) {
 }
 
 async function manage(operation, payload, count, runId, offset) {
+  const start = Date.now();
+  const base = new URL(process.env.LITELLM_ORIGIN);
+  if (!isEmbeddedLiteLLM(base) || !await waitForEmbeddedLiteLLM(base)) {
+    throw new Problem(503, "litellm_not_ready_for_registry");
+  }
   const response = await fetch("http://127.0.0.1:4001/" + operation, {
-    method: "POST", redirect: "error", signal: AbortSignal.timeout(50_000),
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(55_000 - (Date.now() - start)),
     headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload),
   });
   const result = await response.json();
