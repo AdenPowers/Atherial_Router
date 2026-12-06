@@ -1,0 +1,140 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Atheria native API",
+    "version": "1.0.0",
+    "description": "Routes for the native Atheria app. Routing verifies customer credentials on account, wallet and inference calls."
+  },
+  "schemes": [
+    "https"
+  ],
+  "x-google-allow": "configured",
+  "x-google-backend": {
+    "address": "ROUTING_ORIGIN",
+    "jwt_audience": "IAP_CLIENT_ID",
+    "path_translation": "APPEND_PATH_TO_ADDRESS",
+    "deadline": 65
+  },
+  "securityDefinitions": {
+    "identity_platform": {
+      "type": "oauth2",
+      "flow": "implicit",
+      "authorizationUrl": "",
+      "x-google-issuer": "https://securetoken.google.com/just-looking-472401",
+      "x-google-jwks_uri": "https://www.googleapis.com/service_accounts/v1/metadata/x509/securetoken@system.gserviceaccount.com",
+      "x-google-audiences": "just-looking-472401"
+    }
+  },
+  "paths": {
+    "/app/auth/config": {
+      "get": {
+        "operationId": "getSignInConfig",
+        "responses": {
+          "200": {
+            "description": "Request completed"
+          }
+        }
+      }
+    },
+    "/app/models/on-demand/current": {
+      "get": {
+        "operationId": "getCatalog",
+        "responses": {
+          "200": {
+            "description": "Request completed"
+          }
+        }
+      }
+    },
+    "/.well-known/oauth-cimd": {
+      "get": {
+        "operationId": "getClientMetadata",
+        "responses": {
+          "200": {
+            "description": "Request completed"
+          }
+        }
+      }
+    },
+    "/app/account": {
+      "get": {
+        "operationId": "getAccount",
+        "responses": {
+          "200": {
+            "description": "Request completed"
+          }
+        }
+      }
+    },
+    "/app/wallet": {
+      "get": {
+        "operationId": "getWallet",
+        "responses": {
+          "200": {
+            "description": "Request completed"
+          }
+        }
+      }
+    },
+    "/app/session": {
+      "post": {
+        "operationId": "openSession",
+        "responses": {
+          "200": {
+            "description": "Request completed"
+          }
+        }
+      }
+    },
+    "/app/customer-session": {
+      "post": {
+        "operationId": "openStripeCustomerSession",
+        "responses": {
+          "200": {
+            "description": "Request completed"
+          }
+        }
+      }
+    },
+    "/app/account/link": {
+      "post": {
+        "operationId": "linkAccount",
+        "security": [
+          {
+            "identity_platform": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Request completed"
+          }
+        }
+      }
+    },
+    "/app/account/open": {
+      "post": {
+        "operationId": "openAccount",
+        "security": [
+          {
+            "identity_platform": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Request completed"
+          }
+        }
+      }
+    },
+    "/app/inference": {
+      "post": {
+        "operationId": "runInference",
+        "responses": {
+          "200": {
+            "description": "Request completed"
+          }
+        }
+      }
+    }
+  }
+}
