@@ -4,15 +4,21 @@ import {Readable} from "node:stream";
 import {pipeline} from "node:stream/promises";
 import {Catalog, Problem, readJson} from "./catalog.mjs";
 import {googleIdentity} from "./cash.mjs";
-import {meteredChat} from "./metered-chat.mjs";
+import {Accounts, walletStore} from "./accounts.mjs";
+import {meteredChat, probeFreeChat} from "./metered-chat.mjs";
 import {reconcileRegistry} from "./registry.mjs";
-import {liteLLMModels, liteLLMReady, managedGoogle, routePlan} from "./routing.mjs";
+import {liteLLMModels, liteLLMReady, routePlan} from "./routing.mjs";
 
 const catalog = new Catalog({
   bucket: process.env.CATALOG_BUCKET ?? "",
   prefix: process.env.CATALOG_PREFIX ?? "Models/HostedCatalog",
 });
 const finance = originalFinance(catalog);
+const accounts = new Accounts();
+const accountRoutes = new Map([
+  ["/app/account", "GET"], ["/app/wallet", "GET"], ["/app/session", "POST"],
+  ["/app/customer-session", "POST"], ["/app/account/link", "POST"], ["/app/account/open", "POST"],
+]);
 
 function json(response, code, value) {
   response.writeHead(code, {"Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"});
@@ -58,16 +64,6 @@ async function handle(request, response) {
   }
   if (method === "GET" && ["/health", "/healthz"].includes(url)) {
     return json(response, 200, {service: "atherial-routing", status: "running"});
-  }
-  if (method === "GET" && url === "/internal/google-public-keys") {
-    const upstream = await fetch("https://www.googleapis.com/oauth2/v3/certs", {
-      redirect: "error", signal: AbortSignal.timeout(4000),
-    });
-    if (!upstream.ok) throw new Problem(503, "google_public_keys_unavailable");
-    const {keys} = await upstream.json();
-    if (!Array.isArray(keys)) throw new Problem(503, "google_public_keys_unavailable");
-    response.writeHead(200, {"Content-Type": "application/json", "Cache-Control": "public, max-age=300"});
-    return response.end(JSON.stringify({keys}));
   }
   if (method === "GET" && url === "/internal/litellm/readiness") {
     await requireInternalIdentity(request, [process.env.CATALOG_PUBLISHER_SUBJECT, process.env.FINANCE_OPERATOR_SUBJECT]);
@@ -116,23 +112,38 @@ async function handle(request, response) {
     if (!started.ok) throw new Problem(502, "aggregation_start_failed");
     return json(response, 200, {state: "collection_accepted", run_id: result.run_id ?? null});
   }
+  if (url === "/app/auth/config" && method === "GET") {
+    const apiKey = process.env.ATHERIA_IDENTITY_PUBLIC_API_KEY;
+    if (!/^AIza[A-Za-z0-9_-]{20,80}$/.test(apiKey ?? "")) throw new Problem(503, "identity_platform_unconfigured");
+    return json(response, 200, {project_id: process.env.ATHERIA_IDENTITY_PROJECT, api_key: apiKey});
+  }
+  if (url === "/.well-known/oauth-cimd" && method === "GET") {
+    const origin = process.env.ROUTING_PUBLIC_ORIGIN;
+    return json(response, 200, {client_id: origin + url, client_name: "Atheria", client_uri: origin,
+      redirect_uris: ["http://127.0.0.1/callback"], token_endpoint_auth_method: "none"});
+  }
+  if (accountRoutes.has(url)) {
+    if (method !== accountRoutes.get(url)) throw new Problem(405, "method_not_allowed");
+    const input = method === "POST" ? await body(request, 12000) : undefined;
+    return json(response, 200, await accounts.handle(url, request.headers.authorization, input));
+  }
+  if (url === "/internal/wallet/readiness" && method === "GET") {
+    await requireInternalIdentity(request, [process.env.CATALOG_PUBLISHER_SUBJECT, process.env.FINANCE_OPERATOR_SUBJECT]);
+    return json(response, 200, await walletStore({action: "health"}));
+  }
+  if (["/internal/wallet/import", "/internal/wallet/activate"].includes(url) && method === "POST") {
+    await requireInternalIdentity(request, [null, process.env.FINANCE_OPERATOR_SUBJECT]);
+    const input = await body(request, 16000);
+    return json(response, 200, await walletStore({...input, action: url.split("/").at(-1)}));
+  }
   if (method === "POST" && url === "/app/inference") {
     const input = await body(request, 64 * 1024);
-    if (!request.headers.authorization) throw new Problem(401, "account_login_required");
-    return json(response, 200, await meteredChat(input, request.headers.authorization, await catalog.current()));
+    const walletCall = await accounts.meter(request.headers.authorization);
+    return json(response, 200, await meteredChat(input, await catalog.current(), {walletCall}));
   }
   if (method === "POST" && url === "/app/inference/plan") {
     const input = await body(request, 1024 * 1024);
     return json(response, 200, routePlan(input, await catalog.current()));
-  }
-  if (method === "POST" && ["/app/google/invoke", "/app/google/poll"].includes(url)) {
-    const input = await body(request, url.endsWith("/poll") ? 4096 : 8 * 1024 * 1024);
-    const upstream = await managedGoogle(url, request, input);
-    response.writeHead(upstream.status, {"Content-Type": upstream.headers.get("Content-Type") ?? "application/json",
-                                        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"});
-    if (upstream.body) await pipeline(Readable.fromWeb(upstream.body), response);
-    else response.end();
-    return;
   }
   return json(response, 404, {error: "not_found"});
 }
@@ -149,3 +160,23 @@ const server = createServer(async (request, response) => {
 });
 server.requestTimeout = 70000;
 server.listen(Number(process.env.PORT ?? 8080), "0.0.0.0");
+if (process.env.ATHERIA_WALLET_STARTUP_SMOKE === "1") {
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  try {
+    const result = await walletStore({action: "smoke"});
+    console.log("Wallet startup check:", result.synthetic_wallet);
+  } catch (error) {
+    console.warn("Wallet startup check failed:", error instanceof Problem ? error.message : error.name);
+  }
+}
+if (process.env.ATHERIA_FREE_SUPPLIER_PROBE === "1") {
+  try {
+    if (!await liteLLMReady()) throw new Problem(503, "litellm_not_ready");
+    const result = await probeFreeChat();
+    // This is a fixed synthetic prompt. Do not log arbitrary inference output here.
+    console.log("Free supplier check:", result.wholesale_usd_pico, result.meter.provider_response_id,
+      result.output.trim().toLowerCase().startsWith("ready"));
+  } catch (error) {
+    console.warn("Free supplier check failed:", error instanceof Problem ? error.message : error.name);
+  }
+}

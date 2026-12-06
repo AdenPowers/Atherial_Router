@@ -35,19 +35,6 @@ function validSetting(value, field) {
   return !(value < field.minimum || value > field.maximum);
 }
 
-export async function managedGoogle(path, request, body, origin = process.env.BILLING_ORIGIN) {
-  if (!origin) throw new Problem(503, "billing_bridge_unconfigured");
-  const token = request.headers.authorization;
-  if (!token || !/^Bearer [^\s]{10,4096}$/.test(token)) throw new Problem(401, "account_login_required");
-  const billing = new URL(origin);
-  if (billing.protocol !== "https:") throw new Error("Billing transport must use HTTPS");
-  return fetch(new URL(path, billing), {
-    method: "POST", redirect: "error",
-    headers: {Authorization: token, "Content-Type": "application/json"},
-    body: JSON.stringify(body), signal: AbortSignal.timeout(65000),
-  });
-}
-
 async function liteLLM(path, key) {
   const service = process.env.LITELLM_ORIGIN;
   if (!service) throw new Problem(503, "litellm_unconfigured");

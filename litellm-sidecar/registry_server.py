@@ -13,6 +13,10 @@ from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 
+sys.path.insert(0, "/opt/atheria/wallet-dependencies")
+from wallet_store import WalletError, wallet_action
+
+
 LITELLM = "http://127.0.0.1:4000" + os.environ["SERVER_ROOT_PATH"].rstrip("/")
 KEY = os.environ["LITELLM_MASTER_KEY"]
 BATCH_LOCK = Lock()
@@ -150,7 +154,7 @@ def metered_chat(payload):
 
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
-        action = {"/reconcile": reconcile, "/audit": audit, "/chat": metered_chat}.get(self.path)
+        action = {"/reconcile": reconcile, "/audit": audit, "/chat": metered_chat, "/wallet": wallet_action}.get(self.path)
         if action is None:
             self.send_error(404)
             return
@@ -159,6 +163,9 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= 4 * 1024 * 1024:
                 raise ValueError
             entries = json.loads(self.rfile.read(length))
+            if action is wallet_action:
+                self.reply(200, action(entries))
+                return
             if action is metered_chat:
                 self.reply(200, action(entries))
                 return
@@ -169,8 +176,19 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(503 if result["failures"] else 200, result)
         except (TypeError, KeyError, ValueError):
             self.reply(400, {"error": "invalid_registry_batch"})
+        except WalletError as error:
+            self.reply(error.status, {"error": error.code})
         except ManagementError as error:
             self.reply(503, {"error": "management_api_" + str(error.status)})
+        except Exception as error:
+            if action is not wallet_action:
+                raise
+            cause = error
+            while cause.__cause__ is not None:
+                cause = cause.__cause__
+            print("Wallet database request failed:", type(error).__name__, type(cause).__name__,
+                  getattr(cause, "verify_code", ""), file=sys.stderr)
+            self.reply(503, {"error": "wallet_database_unavailable"})
 
     def reply(self, status, result):
         content = json.dumps(result, separators=(",", ":")).encode()

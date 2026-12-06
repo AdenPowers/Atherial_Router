@@ -30,3 +30,44 @@ The Monitor Finance tab opens the same `/finance` page as the browser. Sign in o
 Cloud Run service callers authenticate in `X-Serverless-Authorization`. The Google invocation and poll endpoints forward the user's established account bearer in `Authorization` to Wallet using fixed paths. A user-facing gateway must validate the desktop identity before issuing its own service-to-service request. Never distribute the service identity or supplier credentials with the desktop app.
 
 `POST /app/inference/plan` accepts the catalog ID, a UUID request ID, the operation as listed in the catalog tasks, an input object and settings. The response identifies the supplier, the catalog release, and the matching LiteLLM alias when available. The plan does not invoke a model. Enabled non-Google operations need wallet reservation, request deduplication, provider-usage settlement, and an output contract before they can be submitted.
+
+## GCP accounts and wallet migration
+
+The native API and the Finance UI use the existing Cloud Run service. Routing
+verifies Identity Platform ID tokens (or a legacy Hugging Face OAuth login for
+an imported account) and calls the wallet through the embedded container on
+loopback. The wallet stores account bindings and receipts in the
+`atheria_wallet` schema on PostgreSQL. It uses the existing database connection
+inside the LiteLLM container and verifies the server certificate.
+
+The router takes these account settings from its Cloud Run configuration:
+
+- `ATHERIA_IDENTITY_PROJECT` and `ATHERIA_IDENTITY_PUBLIC_API_KEY`. Restrict the
+  client API key to Identity Toolkit and Secure Token.
+- `ATHERIA_STRIPE_WALLET_KEY` from Secret Manager. Funding checks need customer,
+  Checkout Session, Payment Intent, and charge reads. New account and embedded
+  checkout enrollment need customer and Customer Session writes. The service
+  does not create invoices or move money between accounts.
+- `STRIPE_PAYMENT_LINK_ID`, `STRIPE_PAYMENT_LINK_URL`, `STRIPE_BUY_BUTTON_ID`,
+  `STRIPE_PUBLISHABLE_KEY`, and the existing `MARKUP_PERCENT`.
+- If the database uses a private CA, mount its public trust certificate into the
+  LiteLLM container and point `ATHERIA_POSTGRES_CA_FILE` at that mount.
+
+For a no-traffic revision, `ATHERIA_WALLET_STARTUP_SMOKE=1` logs a fixture test
+for account linking, a blocked reservation, settlement, and replay. It rolls
+back the fixture. `ATHERIA_FREE_SUPPLIER_PROBE=1` requests only the explicit
+zero-price OpenRouter model. Disable both startup checks for live revisions.
+
+The operator-only `/internal/wallet/import` accepts a verified opening debit
+in USD pico-units and imports the existing Stripe customer and identity. Imported
+accounts are initially held for the cutover. Verify historical supplier usage,
+undelivered receipts, pending operations, payment refunds, and the final account
+balance before using the operator-only `/internal/wallet/activate`. Retire direct
+supplier keys before activation so there is only one spending authority. Link
+a replacement sign-in using both valid account sessions. The link keeps the
+existing Stripe customer and account ID.
+
+IAP should protect browser administration. The native API must be reachable over
+HTTPS for requests carrying Identity Platform ID tokens. If an IAP rule on the
+Cloud Run service intercepts all routes, configure separate edge paths for the
+operator and customer surfaces. Keep the app-level identity checks in either case.

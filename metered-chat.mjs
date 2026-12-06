@@ -1,7 +1,6 @@
 import {createHash} from "node:crypto";
-import {Problem, serviceIdentity} from "./catalog.mjs";
+import {Problem} from "./catalog.mjs";
 
-const walletUrl = "https://inference-billing.apbusiness369.workers.dev/internal/routed-wallet";
 const profiles = new Map([
   ["openrouter:google/gemma-4-31b-it:free", {context: 262144, input: 0, output: 0}],
   ["openrouter:openai/gpt-4.1-mini", {context: 1047576, input: 400000, output: 1600000}],
@@ -80,23 +79,6 @@ export function providerMeter(model, profile, cap, answer) {
   }};
 }
 
-async function wallet(authorization, identity, payload) {
-  const reply = await fetch(walletUrl, {
-    method: "POST", redirect: "error", signal: AbortSignal.timeout(18000),
-    headers: {Authorization: authorization, "X-Atheria-Routing-Identity": identity, "Content-Type": "application/json"},
-    body: JSON.stringify(payload),
-  });
-  const result = await reply.json();
-  if (!reply.ok) {
-    const publicErrors = ["insufficient_wallet_credit", "request_id_conflict", "routed_request_pending",
-      "routing_pilot_access_required", "hugging_face_authentication_failed", "customer_identity_mismatch",
-      "direct_supplier_key_still_enabled", "legacy_usage_confirmation_pending"];
-    if (publicErrors.includes(result.error)) fail(reply.status, result.error);
-    fail(503, "wallet_service_unavailable");
-  }
-  return result;
-}
-
 async function chat(payload) {
   const response = await fetch("http://127.0.0.1:4001/chat", {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(35000),
@@ -109,22 +91,27 @@ async function chat(payload) {
   return response.json();
 }
 
-export async function meteredChat(body, authorization, release,
-  {getIdentity = serviceIdentity, walletCall = wallet, supplierChat = chat} = {}) {
-  if (!/^Bearer [^\s]{10,4096}$/.test(authorization ?? "")) fail(401, "account_login_required");
+export async function probeFreeChat() {
+  const model = "openrouter:google/gemma-4-31b-it:free";
+  const answer = await chat({model, request_id: "89d0b249-bff5-4f93-a681-0c53578c8d87",
+    vendor_user: "atheria-free-test", max_tokens: 16,
+    messages: [{role: "user", content: "Reply with just the word Ready."}]});
+  return providerMeter(model, profiles.get(model), 0n, answer);
+}
+
+export async function meteredChat(body, release, {walletCall, supplierChat = chat}) {
   const {profile, payload} = invocation(body, release);
   const cap = BigInt(profile.context * profile.input + (profile.maxOutput ?? payload.max_tokens) * profile.output);
   const request = {request_id: body.request_id, model: payload.model,
     digest: createHash("sha256").update(JSON.stringify(payload)).digest("hex")};
-  const identity = await getIdentity(walletUrl);
-  const claim = await walletCall(authorization, identity, {...request, action: "claim", cap_usd_pico: String(cap)});
+  const claim = await walletCall({...request, action: "claim", cap_usd_pico: String(cap)});
   const result = claim.state === "settled" ? claim : await (async () => {
     if (claim.state !== "send_once" || !/^[a-zA-Z0-9_-]{1,64}$/.test(claim.vendor_user ?? "")) {
       fail(503, "wallet_service_unavailable");
     }
     const answer = await supplierChat({...payload, request_id: body.request_id, vendor_user: claim.vendor_user});
     const settlement = providerMeter(payload.model, profile, cap, answer);
-    return walletCall(authorization, identity, {...request, ...settlement, action: "settle"});
+    return walletCall({...request, ...settlement, action: "settle"});
   })();
   if (result.state !== "settled") fail(503, "settlement_unconfirmed");
   return {request_id: body.request_id, model: payload.model, output: result.output,
