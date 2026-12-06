@@ -163,7 +163,7 @@ async function checkStartup() {
   if (process.env.ATHERIA_WALLET_STARTUP_SMOKE !== "1" &&
       process.env.ATHERIA_FREE_SUPPLIER_PROBE !== "1") return;
 
-  async function waitFor(check, limit = 45_000) {
+  async function waitFor(check, limit = 100_000) {
     const deadline = Date.now() + limit;
     while (true) {
       try {

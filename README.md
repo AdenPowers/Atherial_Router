@@ -12,7 +12,6 @@ Configuration
 | `CATALOG_PUBLISHER_SUBJECT` | Google service-account subject permitted to acknowledge catalog releases |
 | `CATALOG_SCHEDULER_SUBJECT` | Google service-account subject permitted to start collections |
 | `CATALOG_AGGREGATION_ORIGIN` | Existing Atherial Aggregation Cloud Run origin |
-| `BILLING_ORIGIN` | Existing account, wallet and Google billing service HTTPS origin |
 | `LITELLM_ORIGIN` | Local LiteLLM URL including its app prefix |
 | `LITELLM_BROWSER_USERNAME` | LiteLLM Admin UI username |
 | `FINANCE_CONTROL_KEY` | Secret Manager binding shared with the LiteLLM Admin UI password |
@@ -46,8 +45,7 @@ The router takes these account settings from its Cloud Run configuration:
   client API key to Identity Toolkit and Secure Token.
 - `ATHERIA_STRIPE_WALLET_KEY` from Secret Manager. Funding checks need customer,
   Checkout Session, Payment Intent, and charge reads. New account and embedded
-  checkout enrollment need customer and Customer Session writes. The service
-  does not create invoices or move money between accounts.
+  checkout enrollment need customer and Customer Session writes. Scope the restricted key to those operations.
 - `STRIPE_PAYMENT_LINK_ID`, `STRIPE_PAYMENT_LINK_URL`, `STRIPE_BUY_BUTTON_ID`,
   `STRIPE_PUBLISHABLE_KEY`, and the existing `MARKUP_PERCENT`.
 - If the database uses a private CA, mount its public trust certificate into the

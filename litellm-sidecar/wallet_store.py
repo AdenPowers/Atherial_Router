@@ -61,8 +61,14 @@ def db():
     embedded_ca = Path("/tmp/atherial-postgres-ca.pem")
     if ca is None and embedded_ca.is_file():
         ca = str(embedded_ca)
-    # Encrypt and authenticate the database server. A private CA can be mounted if appropriate.
-    ssl_context = ssl.create_default_context(cafile=ca)
+    if ca:
+        # This deployment's private trust anchor predates the strict-profile
+        # AKI requirement. Use explicit trust with certificate and hostname validation.
+        ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ssl_context.load_verify_locations(cafile=ca)
+        ssl_context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+    else:
+        ssl_context = ssl.create_default_context()
     connection = dbapi.connect(user=unquote(dsn.username), password=unquote(dsn.password or ""),
         database=unquote(dsn.path.removeprefix("/")), host=dsn.hostname, port=dsn.port or 5432,
         timeout=5, ssl_context=ssl_context, application_name="atheria-wallet")

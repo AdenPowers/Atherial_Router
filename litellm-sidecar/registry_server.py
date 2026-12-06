@@ -174,21 +174,26 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
             result = action(entries)
             self.reply(503 if result["failures"] else 200, result)
-        except (TypeError, KeyError, ValueError):
-            self.reply(400, {"error": "invalid_registry_batch"})
         except WalletError as error:
             self.reply(error.status, {"error": error.code})
         except ManagementError as error:
             self.reply(503, {"error": "management_api_" + str(error.status)})
         except Exception as error:
-            if action is not wallet_action:
+            if action is wallet_action:
+                cause = error
+                while cause.__cause__ is not None:
+                    cause = cause.__cause__
+                frames = error.__traceback__
+                while frames and frames.tb_next:
+                    frames = frames.tb_next
+                location = (frames.tb_frame.f_code.co_name, frames.tb_lineno) if frames else ("unknown", 0)
+                print("Wallet database request failed:", type(error).__name__, type(cause).__name__,
+                      getattr(cause, "verify_code", ""), *location, file=sys.stderr, flush=True)
+                self.reply(503, {"error": "wallet_database_unavailable"})
+            elif isinstance(error, (TypeError, KeyError, ValueError)):
+                self.reply(400, {"error": "invalid_registry_batch"})
+            else:
                 raise
-            cause = error
-            while cause.__cause__ is not None:
-                cause = cause.__cause__
-            print("Wallet database request failed:", type(error).__name__, type(cause).__name__,
-                  getattr(cause, "verify_code", ""), file=sys.stderr)
-            self.reply(503, {"error": "wallet_database_unavailable"})
 
     def reply(self, status, result):
         content = json.dumps(result, separators=(",", ":")).encode()
@@ -202,11 +207,15 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     server = ThreadingHTTPServer(("127.0.0.1", 4001), Handler)
     proxy = subprocess.Popen(["litellm", *sys.argv[1:]])
+    print("Starting embedded LiteLLM and the wallet handler", flush=True)
     signal.signal(signal.SIGTERM, lambda *_: proxy.terminate())
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        return proxy.wait()
+        exit_code = proxy.wait()
+        if exit_code:
+            print("Embedded LiteLLM exited:", exit_code, file=sys.stderr, flush=True)
+        return exit_code
     finally:
         server.shutdown()
         server.server_close()
