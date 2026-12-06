@@ -20,6 +20,12 @@ const accountRoutes = new Map([
   ["/app/customer-session", "POST"], ["/app/account/link", "POST"], ["/app/account/open", "POST"],
 ]);
 
+function customerAuthorization(request) {
+  // API Gateway supplies its own Authorization token to IAP. The account
+  // handlers still verify the original customer's credential independently.
+  return request.headers["x-forwarded-authorization"] ?? request.headers.authorization;
+}
+
 function json(response, code, value) {
   response.writeHead(code, {"Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"});
   response.end(JSON.stringify(value));
@@ -125,7 +131,7 @@ async function handle(request, response) {
   if (accountRoutes.has(url)) {
     if (method !== accountRoutes.get(url)) throw new Problem(405, "method_not_allowed");
     const input = method === "POST" ? await body(request, 12000) : undefined;
-    return json(response, 200, await accounts.handle(url, request.headers.authorization, input));
+    return json(response, 200, await accounts.handle(url, customerAuthorization(request), input));
   }
   if (url === "/internal/wallet/readiness" && method === "GET") {
     await requireInternalIdentity(request, [process.env.CATALOG_PUBLISHER_SUBJECT, process.env.FINANCE_OPERATOR_SUBJECT]);
@@ -138,7 +144,7 @@ async function handle(request, response) {
   }
   if (method === "POST" && url === "/app/inference") {
     const input = await body(request, 64 * 1024);
-    const walletCall = await accounts.meter(request.headers.authorization);
+    const walletCall = await accounts.meter(customerAuthorization(request));
     return json(response, 200, await meteredChat(input, await catalog.current(), {walletCall}));
   }
   if (method === "POST" && url === "/app/inference/plan") {
