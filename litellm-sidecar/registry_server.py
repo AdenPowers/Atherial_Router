@@ -94,9 +94,63 @@ def audit(expected):
     return {"confirmed": len(expected) - len(missing), "failures": missing[:10]}
 
 
+# OpenRouter bounds are USD per million tokens. No retries, tools, streaming,
+# caller-supplied URL, or alternate model is allowed on this path.
+OPENROUTER_CAPS = {
+    "openrouter:google/gemma-4-31b-it:free": (0, 0),
+    "openrouter:openai/gpt-4.1-mini": (0.4, 1.6),
+}
+CLOUDFLARE_CHAT = "cloudflare:@cf/meta/llama-3.1-8b-instruct-fp8"
+VERTEX_CHAT = "gcp:publishers/google/models/gemini-3.1-flash-lite@default"
+
+
+def metered_chat(payload):
+    model = payload["model"]
+    user = payload["vendor_user"]
+    request_id = payload["request_id"]
+    maximum = payload["max_tokens"]
+    if not isinstance(maximum, int) or not 0 < maximum <= 2048:
+        raise ValueError
+    request = {key: payload[key] for key in ("model", "messages", "max_tokens", "temperature", "top_p")
+               if key in payload}
+    request.update(stream=False, num_retries=0, disable_fallbacks=True, timeout=26,
+                   metadata={"atheria_request_id": request_id, "atheria_account": user})
+    if model in OPENROUTER_CAPS:
+        prompt, completion = OPENROUTER_CAPS[model]
+        request["user"] = user
+        request["provider"] = {
+            "allow_fallbacks": False, "require_parameters": True,
+            "max_price": {"prompt": prompt, "completion": completion, "request": 0},
+        }
+    elif model == VERTEX_CHAT:
+        request["vertex_location"] = "global"
+        request["extra_body"] = {"labels": {"atheria_user": user.lower()[:63],
+                                           "atheria_request_id": request_id}}
+    elif model == CLOUDFLARE_CHAT:
+        request["user"] = user
+    else:
+        raise ValueError
+    target = Request(LITELLM + "/v1/chat/completions", data=json.dumps(request).encode(),
+                     headers={"Authorization": "Bearer " + KEY, "Content-Type": "application/json"},
+                     method="POST")
+    try:
+        with urlopen(target, timeout=29) as response:
+            result = json.loads(response.read(1024 * 1024))
+            usage = result.get("usage") or {}
+            reported = response.headers.get("llm_provider-x-litellm-response-cost")
+            if model in OPENROUTER_CAPS and "cost" not in usage and reported is not None:
+                usage["cost"] = reported
+            return {"id": result["id"], "output": result["choices"][0]["message"]["content"], "usage": usage}
+    except HTTPError as error:
+        print(f"Metered chat {request_id} failed at LiteLLM with HTTP {error.code}", file=sys.stderr)
+        raise ManagementError(error.code) from None
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        raise ManagementError(503) from None
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
-        action = {"/reconcile": reconcile, "/audit": audit}.get(self.path)
+        action = {"/reconcile": reconcile, "/audit": audit, "/chat": metered_chat}.get(self.path)
         if action is None:
             self.send_error(404)
             return
@@ -105,6 +159,9 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= 4 * 1024 * 1024:
                 raise ValueError
             entries = json.loads(self.rfile.read(length))
+            if action is metered_chat:
+                self.reply(200, action(entries))
+                return
             limit = 32 if action is reconcile else 4000
             if not isinstance(entries, list) or len(entries) > limit:
                 raise ValueError

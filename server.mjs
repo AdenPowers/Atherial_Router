@@ -4,6 +4,7 @@ import {Readable} from "node:stream";
 import {pipeline} from "node:stream/promises";
 import {Catalog, Problem, readJson} from "./catalog.mjs";
 import {googleIdentity} from "./cash.mjs";
+import {meteredChat} from "./metered-chat.mjs";
 import {reconcileRegistry} from "./registry.mjs";
 import {liteLLMModels, liteLLMReady, managedGoogle, routePlan} from "./routing.mjs";
 
@@ -58,6 +59,16 @@ async function handle(request, response) {
   if (method === "GET" && ["/health", "/healthz"].includes(url)) {
     return json(response, 200, {service: "atherial-routing", status: "running"});
   }
+  if (method === "GET" && url === "/internal/google-public-keys") {
+    const upstream = await fetch("https://www.googleapis.com/oauth2/v3/certs", {
+      redirect: "error", signal: AbortSignal.timeout(4000),
+    });
+    if (!upstream.ok) throw new Problem(503, "google_public_keys_unavailable");
+    const {keys} = await upstream.json();
+    if (!Array.isArray(keys)) throw new Problem(503, "google_public_keys_unavailable");
+    response.writeHead(200, {"Content-Type": "application/json", "Cache-Control": "public, max-age=300"});
+    return response.end(JSON.stringify({keys}));
+  }
   if (method === "GET" && url === "/internal/litellm/readiness") {
     await requireInternalIdentity(request, [process.env.CATALOG_PUBLISHER_SUBJECT, process.env.FINANCE_OPERATOR_SUBJECT]);
     const ready = await liteLLMReady();
@@ -104,6 +115,11 @@ async function handle(request, response) {
     if (status === 409) return json(response, 200, {state: "collection_already_active"});
     if (!started.ok) throw new Problem(502, "aggregation_start_failed");
     return json(response, 200, {state: "collection_accepted", run_id: result.run_id ?? null});
+  }
+  if (method === "POST" && url === "/app/inference") {
+    const input = await body(request, 64 * 1024);
+    if (!request.headers.authorization) throw new Problem(401, "account_login_required");
+    return json(response, 200, await meteredChat(input, request.headers.authorization, await catalog.current()));
   }
   if (method === "POST" && url === "/app/inference/plan") {
     const input = await body(request, 1024 * 1024);
