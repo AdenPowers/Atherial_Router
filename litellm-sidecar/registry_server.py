@@ -1,0 +1,141 @@
+"""Apply Routing's catalog records through the private LiteLLM Management API."""
+
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+import signal
+import subprocess
+import sys
+from threading import Lock, Thread
+from urllib.error import HTTPError
+from urllib.parse import quote
+from urllib.request import Request, urlopen
+
+
+LITELLM = "http://127.0.0.1:4000" + os.environ["SERVER_ROOT_PATH"].rstrip("/")
+KEY = os.environ["LITELLM_MASTER_KEY"]
+BATCH_LOCK = Lock()
+
+
+class ManagementError(Exception):
+    def __init__(self, status):
+        self.status = status
+
+
+def api(path, method="GET", model=None):
+    payload = json.dumps(model).encode() if model is not None else None
+    request = Request(
+        LITELLM + path, data=payload, method=method,
+        headers={"Authorization": "Bearer " + KEY, "Content-Type": "application/json"},
+    )
+    try:
+        with urlopen(request, timeout=12) as response:
+            return json.load(response)
+    except HTTPError as error:
+        raise ManagementError(error.code) from None
+    except (OSError, ValueError):
+        raise ManagementError(503) from None
+
+
+def registered():
+    entries = api("/model/info").get("data")
+    if not isinstance(entries, list):
+        raise ManagementError(503)
+    return {entry["model_name"]: entry.get("model_info") or {} for entry in entries}
+
+
+def reconcile(batch):
+    with BATCH_LOCK:
+        existing = registered()
+        legacy = {}
+        for name, info in existing.items():
+            catalog_id = info.get("atheria_catalog_id")
+            if catalog_id and name.startswith("atheria/"):
+                legacy.setdefault(catalog_id, []).append((name, info))
+
+        def update(entry):
+            name = entry["model_name"]
+            info = entry["model_info"]
+            source_id = info["atheria_catalog_id"]
+            current = existing.get(name)
+            previous_name = name
+            if current is None:
+                previous = legacy.get(source_id, [])
+                if len(previous) > 1:
+                    return [name, 409]
+                if previous:
+                    previous_name, current = previous[0]
+            try:
+                if current is None:
+                    api("/model/new", "POST", entry)
+                elif current.get("atheria_catalog_id") != source_id:
+                    return [name, 409]
+                elif previous_name != name or current.get("atheria_definition_sha256") != info["atheria_definition_sha256"]:
+                    model_id = quote(current["id"], safe="")
+                    api("/model/" + model_id + "/update", "PATCH", {
+                        "model_name": name,
+                        "litellm_params": entry["litellm_params"],
+                        "model_info": {**info, "id": current["id"]},
+                    })
+            except ManagementError as error:
+                return [name, error.status]
+            return None
+
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            failures = [error for error in pool.map(update, batch) if error is not None]
+        return {"confirmed": len(batch) - len(failures), "failures": failures}
+
+
+def audit(expected):
+    actual = registered()
+    missing = [name for name, digest in expected
+               if actual.get(name, {}).get("atheria_definition_sha256") != digest]
+    return {"confirmed": len(expected) - len(missing), "failures": missing[:10]}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        action = {"/reconcile": reconcile, "/audit": audit}.get(self.path)
+        if action is None:
+            self.send_error(404)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 4 * 1024 * 1024:
+                raise ValueError
+            entries = json.loads(self.rfile.read(length))
+            limit = 32 if action is reconcile else 4000
+            if not isinstance(entries, list) or len(entries) > limit:
+                raise ValueError
+            result = action(entries)
+            self.reply(503 if result["failures"] else 200, result)
+        except (TypeError, KeyError, ValueError):
+            self.reply(400, {"error": "invalid_registry_batch"})
+        except ManagementError as error:
+            self.reply(503, {"error": "management_api_" + str(error.status)})
+
+    def reply(self, status, result):
+        content = json.dumps(result, separators=(",", ":")).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+
+def main():
+    server = ThreadingHTTPServer(("127.0.0.1", 4001), Handler)
+    proxy = subprocess.Popen(["litellm", *sys.argv[1:]])
+    signal.signal(signal.SIGTERM, lambda *_: proxy.terminate())
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        return proxy.wait()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

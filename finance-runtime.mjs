@@ -2,9 +2,9 @@ import {FinanceStorage} from "./finance-storage.mjs";
 import {authorized, handleFinance} from "./legacy-finance/finance.js";
 import {validateManifest} from "./legacy-finance/supplier-manifest.js";
 import {liteLLMPrefix} from "./legacy-finance/webview-bridge.js";
-import {serviceIdentity} from "./catalog.mjs";
+import {liteLLMTransportHeaders} from "./litellm-transport.mjs";
 
-const origin = () => new URL(process.env.LITELLM_ORIGIN).origin;
+const origin = () => new URL(process.env.LITELLM_ORIGIN);
 const previousOrigin = process.env.LITELLM_PREVIOUS_UI_ORIGIN;
 
 async function upstream(request) {
@@ -14,8 +14,7 @@ async function upstream(request) {
     headers.delete(name);
   }
   const base = origin();
-  const audience = process.env.LITELLM_IAM_AUDIENCE || base;
-  headers.set("X-Serverless-Authorization", "Bearer " + await serviceIdentity(audience));
+  await liteLLMTransportHeaders(base, headers);
   const method = request.method;
   const target = new URL(incoming.pathname + incoming.search, base);
   const response = await fetch(target, {
@@ -28,7 +27,7 @@ async function upstream(request) {
   const location = output.get("Location");
   if (location) {
     const redirect = new URL(location, target);
-    if ([base, incoming.origin, previousOrigin].includes(redirect.origin) &&
+    if ([base.origin, incoming.origin, previousOrigin].includes(redirect.origin) &&
         (redirect.pathname === liteLLMPrefix || redirect.pathname.startsWith(liteLLMPrefix + "/"))) {
       output.set("Location", incoming.origin + redirect.pathname + redirect.search + redirect.hash);
     }

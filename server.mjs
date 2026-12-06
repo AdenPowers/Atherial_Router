@@ -4,6 +4,7 @@ import {Readable} from "node:stream";
 import {pipeline} from "node:stream/promises";
 import {Catalog, Problem, readJson} from "./catalog.mjs";
 import {googleIdentity} from "./cash.mjs";
+import {reconcileRegistry} from "./registry.mjs";
 import {liteLLMModels, liteLLMReady, managedGoogle, routePlan} from "./routing.mjs";
 
 const catalog = new Catalog({
@@ -79,6 +80,11 @@ async function handle(request, response) {
     const {client, routes} = await catalog.current(true);
     if (run_id !== client.run_id) throw new Problem(409, "catalog_run_changed");
     return json(response, 200, {run_id, model_count: client.model_count, litellm_routes: routes.size});
+  }
+  if (method === "POST" && url === "/internal/catalog/reconcile") {
+    await requireInternalIdentity(request, [process.env.CATALOG_PUBLISHER_SUBJECT]);
+    const {run_id, offset, audit} = await body(request, 4096);
+    return json(response, 200, await reconcileRegistry(await catalog.pending(run_id), offset, audit === true));
   }
   if (method === "POST" && url === "/internal/catalog/collect") {
     await requireInternalIdentity(request, [process.env.CATALOG_SCHEDULER_SUBJECT]);

@@ -58,7 +58,8 @@ export class Catalog {
 
   async refresh() {
     const token = await storageToken();
-    const [client, litellm] = await Promise.all([this.read("client.json", token), this.read("litellm.json", token)]);
+    const client = await this.read("client.json", token);
+    const litellm = client.registry_run_id === client.run_id ? null : await this.read("litellm.json", token);
     this.value = indexRelease(client, litellm);
     this.validUntil = Date.now() + this.ttl;
     return this.value;
@@ -69,16 +70,30 @@ export class Catalog {
     this.loading ??= this.refresh().finally(() => { this.loading = null; });
     return this.loading;
   }
+
+  async pending(runId) {
+    if (typeof runId !== "string" || !/^[0-9a-f]{32}$/i.test(runId)) {
+      throw new Problem(400, "invalid_catalog_run");
+    }
+    const staged = await this.read("pending.json", await storageToken());
+    if (staged.run_id !== runId) throw new Problem(409, "catalog_run_changed");
+    return indexRelease(staged).client;
+  }
 }
 
 export function indexRelease(client, litellm) {
   if (client?.schema !== "atheria.on-demand-models.v2" || !client.run_id ||
-      !Array.isArray(client.models) || client.models.length !== client.model_count ||
-      litellm?.run_id !== client.run_id || !Array.isArray(litellm.model_list)) {
-    throw new Error("Catalog projections do not match");
+      !Array.isArray(client.models) || client.models.length !== client.model_count) {
+    throw new Error("Invalid catalog release");
   }
   const models = new Map(client.models.map(row => [row.id, row]));
   if (models.size !== client.model_count) throw new Error("Duplicate catalog model");
+  if (client.registry_run_id === client.run_id) {
+    return {client, models, routes: new Map(client.models.map(row => [row.id, row.id]))};
+  }
+  if (litellm?.run_id !== client.run_id || !Array.isArray(litellm.model_list)) {
+    throw new Error("Catalog projections do not match");
+  }
   const routes = new Map();
   for (const entry of litellm.model_list) {
     const key = entry.model_info?.atheria_catalog_id;
