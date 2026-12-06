@@ -159,24 +159,49 @@ const server = createServer(async (request, response) => {
   }
 });
 server.requestTimeout = 70000;
+async function checkStartup() {
+  if (process.env.ATHERIA_WALLET_STARTUP_SMOKE !== "1" &&
+      process.env.ATHERIA_FREE_SUPPLIER_PROBE !== "1") return;
+
+  async function waitFor(check, limit = 45_000) {
+    const deadline = Date.now() + limit;
+    while (true) {
+      try {
+        return await check();
+      } catch (error) {
+        const warmup = ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT"].includes(error.cause?.code) ||
+          (error instanceof Problem && error.message === "litellm_unavailable");
+        if (!warmup || Date.now() >= deadline) throw error;
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+    }
+  }
+
+  const diagnostic = error => error instanceof Problem ? error.message : error.cause?.code ?? error.name;
+  await Promise.all([
+    (async () => {
+      if (process.env.ATHERIA_WALLET_STARTUP_SMOKE !== "1") return;
+      try {
+        const result = await waitFor(() => walletStore({action: "smoke"}));
+        console.log("Wallet startup check:", result.synthetic_wallet);
+      } catch (error) {
+        console.warn("Wallet startup check failed:", diagnostic(error));
+      }
+    })(),
+    (async () => {
+      if (process.env.ATHERIA_FREE_SUPPLIER_PROBE !== "1") return;
+      try {
+        await waitFor(async () => {
+          if (!await liteLLMReady()) throw new Problem(503, "litellm_unavailable");
+        });
+        const result = await probeFreeChat();
+        console.log("Free supplier check:", result.wholesale_usd_pico, result.meter.provider_response_id,
+          result.output.trim().toLowerCase().startsWith("ready"));
+      } catch (error) {
+        console.warn("Free supplier check failed:", diagnostic(error));
+      }
+    })(),
+  ]);
+}
+await checkStartup();
 server.listen(Number(process.env.PORT ?? 8080), "0.0.0.0");
-if (process.env.ATHERIA_WALLET_STARTUP_SMOKE === "1") {
-  await new Promise(resolve => setTimeout(resolve, 1500));
-  try {
-    const result = await walletStore({action: "smoke"});
-    console.log("Wallet startup check:", result.synthetic_wallet);
-  } catch (error) {
-    console.warn("Wallet startup check failed:", error instanceof Problem ? error.message : error.name);
-  }
-}
-if (process.env.ATHERIA_FREE_SUPPLIER_PROBE === "1") {
-  try {
-    if (!await liteLLMReady()) throw new Problem(503, "litellm_not_ready");
-    const result = await probeFreeChat();
-    // This is a fixed synthetic prompt. Do not log arbitrary inference output here.
-    console.log("Free supplier check:", result.wholesale_usd_pico, result.meter.provider_response_id,
-      result.output.trim().toLowerCase().startsWith("ready"));
-  } catch (error) {
-    console.warn("Free supplier check failed:", error instanceof Problem ? error.message : error.name);
-  }
-}

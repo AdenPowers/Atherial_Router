@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 import os
+from pathlib import Path
 import re
 import ssl
 from threading import Lock
@@ -57,6 +58,9 @@ def db():
         fail(503, "wallet_database_unconfigured")
     query = parse_qs(dsn.query)
     ca = os.environ.get("ATHERIA_POSTGRES_CA_FILE") or query.get("sslrootcert", [None])[0]
+    embedded_ca = Path("/tmp/atherial-postgres-ca.pem")
+    if ca is None and embedded_ca.is_file():
+        ca = str(embedded_ca)
     # Encrypt and authenticate the database server. A private CA can be mounted if appropriate.
     ssl_context = ssl.create_default_context(cafile=ca)
     connection = dbapi.connect(user=unquote(dsn.username), password=unquote(dsn.password or ""),
