@@ -32,12 +32,13 @@ Cloud Run service callers authenticate in `X-Serverless-Authorization`. The Goog
 
 ## GCP accounts and wallet migration
 
-The native API and the Finance UI use the existing Cloud Run service. Routing
-verifies Identity Platform ID tokens (or a legacy Hugging Face OAuth login for
-an imported account) and calls the wallet through the embedded container on
-loopback. The wallet stores account bindings and receipts in the
-`atheria_wallet` schema on PostgreSQL. It uses the existing database connection
-inside the LiteLLM container and verifies the server certificate.
+The native app sends its HTTPS requests to Google Cloud API Gateway. Only the
+routes in `native-gateway.openapi.json` are exposed there. The gateway presents
+a service account token to IAP and forwards the original user credential to
+Routing, which verifies the Identity Platform ID token or the legacy Hugging
+Face session. Routing calls the embedded wallet over loopback. The wallet uses
+the existing PostgreSQL connection with certificate verification and stores
+account bindings and receipts in the `atheria_wallet` schema.
 
 The router takes these account settings from its Cloud Run configuration:
 
@@ -65,7 +66,14 @@ supplier keys before activation so there is only one spending authority. Link
 a replacement sign-in using both valid account sessions. The link keeps the
 existing Stripe customer and account ID.
 
-IAP should protect browser administration. The native API must be reachable over
-HTTPS for requests carrying Identity Platform ID tokens. If an IAP rule on the
-Cloud Run service intercepts all routes, configure separate edge paths for the
-operator and customer surfaces. Keep the app-level identity checks in either case.
+Set `ROUTING_ORIGIN` in the API specification to the targeted Cloud Run HTTPS
+origin and `IAP_CLIENT_ID` to that service's OAuth client ID. Use the gateway's
+dedicated service account and restrict its IAP binding to the approved native
+paths. Finance and catalog publishing use the Cloud Run service directly.
+
+Cloud Scheduler uses the IAP OAuth client ID as the audience of its invocation
+token. Set `ROUTING_IAP_ASSERTION_AUDIENCE` to the exact Cloud Run IAP resource
+audience and `CATALOG_SCHEDULER_EMAIL` to the scheduler service account email.
+Routing verifies the signed IAP assertion before starting an aggregation job.
+The catalog publisher supplies its IAP token and its existing application
+identity token separately.
