@@ -3,7 +3,7 @@ import {originalFinance} from "./finance-runtime.mjs";
 import {Readable} from "node:stream";
 import {pipeline} from "node:stream/promises";
 import {Catalog, Problem, readJson} from "./catalog.mjs";
-import {googleIdentity} from "./cash.mjs";
+import {googleIdentity, iapServiceIdentity} from "./cash.mjs";
 import {Accounts, walletStore} from "./accounts.mjs";
 import {meteredChat, probeFreeChat} from "./metered-chat.mjs";
 import {reconcileRegistry} from "./registry.mjs";
@@ -100,7 +100,11 @@ async function handle(request, response) {
     return json(response, 200, await reconcileRegistry(await catalog.pending(run_id), offset, audit === true));
   }
   if (method === "POST" && url === "/internal/catalog/collect") {
-    await requireInternalIdentity(request, [process.env.CATALOG_SCHEDULER_SUBJECT]);
+    const scheduler = await iapServiceIdentity(request.headers["x-goog-iap-jwt-assertion"], {
+      audience: process.env.ROUTING_IAP_ASSERTION_AUDIENCE,
+      email: process.env.CATALOG_SCHEDULER_EMAIL,
+    });
+    if (!scheduler) await requireInternalIdentity(request, [process.env.CATALOG_SCHEDULER_SUBJECT]);
     const origin = process.env.CATALOG_AGGREGATION_ORIGIN;
     const key = process.env.FINANCE_CONTROL_KEY?.trim();
     if (!origin || !key) throw new Problem(503, "catalog_dispatch_unconfigured");
