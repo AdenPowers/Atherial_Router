@@ -52,11 +52,6 @@ The router takes these account settings from its Cloud Run configuration:
 - If the database uses a private CA, mount its public trust certificate into the
   LiteLLM container and point `ATHERIA_POSTGRES_CA_FILE` at that mount.
 
-For a no-traffic revision, `ATHERIA_WALLET_STARTUP_SMOKE=1` logs a fixture test
-for account linking, a blocked reservation, settlement, and replay. It rolls
-back the fixture. `ATHERIA_FREE_SUPPLIER_PROBE=1` requests only the explicit
-zero-price OpenRouter model. Disable both startup checks for live revisions.
-
 The operator-only `/internal/wallet/import` accepts a verified opening debit
 in USD pico-units and imports the existing Stripe customer and identity. Imported
 accounts are initially held for the cutover. Verify historical supplier usage,
