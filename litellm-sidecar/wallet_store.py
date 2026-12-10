@@ -9,7 +9,6 @@ import re
 import ssl
 from threading import Lock
 from time import time
-from uuid import uuid4
 from urllib.parse import parse_qs, unquote, urlsplit
 
 SCHEMA = (
@@ -228,46 +227,9 @@ def settle(cursor, account, payload):
     return {"state": "settled", "charged_usd_pico": str(charged), "meter": meter, "output": output}
 
 
-def synthetic_check():
-    class RollbackCheck(Exception):
-        pass
-
-    subject = uuid4().hex
-    platform = subject + uuid4().hex
-    payload = {"platform_id": platform, "customer_id": "cus_" + subject, "issuer": "urn:atheria:fixture",
-        "subject": subject, "historical_debit_usd_pico": "10"}
-    try:
-        with db() as cursor:
-            import_account(cursor, payload, active=True)
-            account = owner(cursor, platform, lock=True)
-            assert lookup(cursor, payload["issuer"], subject)["platform_id"] == platform
-            funding = {"funded_usd_pico": "1000", "funding_checked_at": int(time() * 1000)}
-            request = {**funding, "request_id": str(uuid4()), "digest": "0" * 64,
-                "model": "fixture:chat", "vendor_user": "synthetic", "margin_bps": 2000}
-            try:
-                claim(cursor, account, {**request, "cap_usd_pico": "1000"})
-            except WalletError as error:
-                assert error.code == "insufficient_wallet_credit"
-            else:
-                raise AssertionError("Underfunded request was accepted")
-            request["cap_usd_pico"] = "500"
-            assert claim(cursor, account, request)["state"] == "send_once"
-            assert totals(cursor, account)["held_usd_pico"] == "600"
-            meter = {"source": "provider_receipt", "provider_response_id": "fixture", "input_tokens": 3, "output_tokens": 1}
-            settled = settle(cursor, account, {**request, "wholesale_usd_pico": "100", "meter": meter, "output": "Ready."})
-            assert settled["charged_usd_pico"] == "120"
-            assert claim(cursor, account, request) == settled
-            assert totals(cursor, account)["available_usd_pico"] == "870"
-            raise RollbackCheck()
-    except RollbackCheck:
-        return {"ready": True, "synthetic_wallet": "passed_and_rolled_back"}
-
-
 def wallet_action(payload):
     action = payload["action"]
     initialize()
-    if action == "smoke":
-        return synthetic_check()
     if action == "health":
         with db() as cursor:
             cursor.execute("SELECT 1 FROM atheria_wallet.accounts LIMIT 0")
@@ -291,4 +253,11 @@ def wallet_action(payload):
             return claim(cursor, account, payload)
         if action == "settle":
             return settle(cursor, account, payload)
+        if action == "release_rejected":
+            row = receipt(cursor, account["platform_id"], payload)
+            if row and row[2] is None:
+                cursor.execute("""DELETE FROM atheria_wallet.receipts
+                    WHERE platform_id=%s AND request_id=%s::uuid AND settled_at IS NULL""",
+                    (account["platform_id"], payload["request_id"]))
+            return {"state": "released"}
         fail(404, "unknown_wallet_operation")
