@@ -5,7 +5,7 @@ import {pipeline} from "node:stream/promises";
 import {Catalog, Problem, readJson} from "./catalog.mjs";
 import {googleIdentity, iapServiceIdentity} from "./cash.mjs";
 import {Accounts, walletStore} from "./accounts.mjs";
-import {meteredChat, probeFreeChat} from "./metered-chat.mjs";
+import {meteredChat} from "./metered-chat.mjs";
 import {reconcileRegistry} from "./registry.mjs";
 import {liteLLMModels, liteLLMReady, routePlan} from "./routing.mjs";
 
@@ -148,8 +148,19 @@ async function handle(request, response) {
   }
   if (method === "POST" && url === "/app/inference") {
     const input = await body(request, 64 * 1024);
-    const walletCall = await accounts.meter(customerAuthorization(request));
-    return json(response, 200, await meteredChat(input, await catalog.current(), {walletCall}));
+    const requestId = /^[0-9a-f-]{36}$/.test(input?.request_id ?? "") ? input.request_id : undefined;
+    try {
+      const walletCall = await accounts.meter(customerAuthorization(request));
+      const result = await meteredChat(input, await catalog.current(), {walletCall});
+      console.log(JSON.stringify({message: "Inference settled", request_id: result.request_id,
+        model: result.model, supplier_response_id: result.receipt.provider_response_id}));
+      return json(response, 200, result);
+    } catch (error) {
+      console.warn(JSON.stringify({message: "Inference stopped", request_id: requestId,
+        code: error instanceof Problem ? error.message : "routing_dependency_unavailable",
+        status: error instanceof Problem ? error.status : 503}));
+      throw error;
+    }
   }
   if (method === "POST" && url === "/app/inference/plan") {
     const input = await body(request, 1024 * 1024);
@@ -169,49 +180,4 @@ const server = createServer(async (request, response) => {
   }
 });
 server.requestTimeout = 70000;
-async function checkStartup() {
-  if (process.env.ATHERIA_WALLET_STARTUP_SMOKE !== "1" &&
-      process.env.ATHERIA_FREE_SUPPLIER_PROBE !== "1") return;
-
-  async function waitFor(check, limit = 100_000) {
-    const deadline = Date.now() + limit;
-    while (true) {
-      try {
-        return await check();
-      } catch (error) {
-        const warmup = ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT"].includes(error.cause?.code) ||
-          (error instanceof Problem && error.message === "litellm_unavailable");
-        if (!warmup || Date.now() >= deadline) throw error;
-        await new Promise(resolve => setTimeout(resolve, 1000));
-      }
-    }
-  }
-
-  const diagnostic = error => error instanceof Problem ? error.message : error.cause?.code ?? error.name;
-  await Promise.all([
-    (async () => {
-      if (process.env.ATHERIA_WALLET_STARTUP_SMOKE !== "1") return;
-      try {
-        const result = await waitFor(() => walletStore({action: "smoke"}));
-        console.log("Wallet startup check:", result.synthetic_wallet);
-      } catch (error) {
-        console.warn("Wallet startup check failed:", diagnostic(error));
-      }
-    })(),
-    (async () => {
-      if (process.env.ATHERIA_FREE_SUPPLIER_PROBE !== "1") return;
-      try {
-        await waitFor(async () => {
-          if (!await liteLLMReady()) throw new Problem(503, "litellm_unavailable");
-        });
-        const result = await probeFreeChat();
-        console.log("Free supplier check:", result.wholesale_usd_pico, result.meter.provider_response_id,
-          result.output.trim().toLowerCase().startsWith("ready"));
-      } catch (error) {
-        console.warn("Free supplier check failed:", diagnostic(error));
-      }
-    })(),
-  ]);
-}
-await checkStartup();
 server.listen(Number(process.env.PORT ?? 8080), "0.0.0.0");
