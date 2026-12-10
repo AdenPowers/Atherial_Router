@@ -98,39 +98,52 @@ def audit(expected):
     return {"confirmed": len(expected) - len(missing), "failures": missing[:10]}
 
 
-# OpenRouter bounds are USD per million tokens. No retries, tools, streaming,
-# caller-supplied URL, or alternate model is allowed on this path.
-OPENROUTER_CAPS = {
-    "openrouter:google/gemma-4-31b-it:free": (0, 0),
-    "openrouter:openai/gpt-4.1-mini": (0.4, 1.6),
-}
-CLOUDFLARE_CHAT = "cloudflare:@cf/meta/llama-3.1-8b-instruct-fp8"
-VERTEX_CHAT = "gcp:publishers/google/models/gemini-3.1-flash-lite@default"
+def chat_limits(payload):
+    import litellm
+
+    entry = registered().get(payload["model"])
+    row = (entry or {}).get("atheria_source_model") or {}
+    supplier = row.get("supplier")
+    canonical = row.get("request_model_id", "")
+    vendor_model = (row.get("router") or {}).get("model")
+    if not vendor_model and supplier == "Cloudflare":
+        vendor_model = "cloudflare/" + canonical
+    if not vendor_model and supplier == "GCP":
+        vendor_model = "vertex_ai/" + canonical.split("/models/", 1)[-1].removesuffix("@default")
+    if not vendor_model:
+        raise ManagementError(404)
+    try:
+        info = litellm.get_model_info(vendor_model)
+    except Exception:
+        raise ManagementError(404) from None
+    return {"context": info.get("max_input_tokens") or info.get("max_tokens"),
+            "output": info.get("max_output_tokens")}
 
 
 def metered_chat(payload):
     model = payload["model"]
+    supplier = payload["supplier"]
     user = payload["vendor_user"]
     request_id = payload["request_id"]
-    maximum = payload["max_tokens"]
-    if not isinstance(maximum, int) or not 0 < maximum <= 2048:
+    settings = payload["settings"]
+    maximum = settings["max_tokens"]
+    if type(maximum) is not int or maximum <= 0:
         raise ValueError
-    request = {key: payload[key] for key in ("model", "messages", "max_tokens", "temperature", "top_p")
-               if key in payload}
+    request = {**settings, "model": model, "messages": payload["messages"]}
     request.update(stream=False, num_retries=0, disable_fallbacks=True, timeout=26,
                    metadata={"atheria_request_id": request_id, "atheria_account": user})
-    if model in OPENROUTER_CAPS:
-        prompt, completion = OPENROUTER_CAPS[model]
+    if supplier == "OpenRouter":
         request["user"] = user
         request["provider"] = {
             "allow_fallbacks": False, "require_parameters": True,
-            "max_price": {"prompt": prompt, "completion": completion, "request": 0},
+            "max_price": payload["price"],
         }
-    elif model == VERTEX_CHAT:
-        request["vertex_location"] = "global"
+        request["usage"] = {"include": True}
+    elif supplier == "GCP":
+        request["vertex_location"] = payload["location"]
         request["extra_body"] = {"labels": {"atheria_user": user.lower()[:63],
                                            "atheria_request_id": request_id}}
-    elif model == CLOUDFLARE_CHAT:
+    elif supplier == "Cloudflare":
         request["user"] = user
     else:
         raise ValueError
@@ -142,7 +155,7 @@ def metered_chat(payload):
             result = json.loads(response.read(1024 * 1024))
             usage = result.get("usage") or {}
             reported = response.headers.get("llm_provider-x-litellm-response-cost")
-            if model in OPENROUTER_CAPS and "cost" not in usage and reported is not None:
+            if supplier == "OpenRouter" and "cost" not in usage and reported is not None:
                 usage["cost"] = reported
             return {"id": result["id"], "output": result["choices"][0]["message"]["content"], "usage": usage}
     except HTTPError as error:
@@ -154,7 +167,7 @@ def metered_chat(payload):
 
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
-        action = {"/reconcile": reconcile, "/audit": audit, "/chat": metered_chat, "/wallet": wallet_action}.get(self.path)
+        action = {"/reconcile": reconcile, "/audit": audit, "/chat": metered_chat, "/chat/limits": chat_limits, "/wallet": wallet_action}.get(self.path)
         if action is None:
             self.send_error(404)
             return
@@ -166,7 +179,7 @@ class Handler(BaseHTTPRequestHandler):
             if action is wallet_action:
                 self.reply(200, action(entries))
                 return
-            if action is metered_chat:
+            if action in (metered_chat, chat_limits):
                 self.reply(200, action(entries))
                 return
             limit = 32 if action is reconcile else 4000
@@ -177,7 +190,7 @@ class Handler(BaseHTTPRequestHandler):
         except WalletError as error:
             self.reply(error.status, {"error": error.code})
         except ManagementError as error:
-            self.reply(503, {"error": "management_api_" + str(error.status)})
+            self.reply(503, {"error": "management_api_" + str(error.status), "status": error.status})
         except Exception as error:
             if action is wallet_action:
                 cause = error
