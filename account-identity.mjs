@@ -60,14 +60,21 @@ async function identityPlatform(token, fetcher, now) {
 
 export async function accountIdentity(header, {fetcher = fetch, now = Math.floor(Date.now() / 1000)} = {}) {
   const token = tokenValue(header);
-  if (token.includes(".")) return identityPlatform(token, fetcher, now);
+  // Hugging Face bearer tokens are opaque. Their documented prefix identifies
+  // the userinfo flow even if the access token contains a period.
+  if (!token.startsWith("hf_")) {
+    if (token.includes(".")) return identityPlatform(token, fetcher, now);
+    fail(401, "invalid_account_identity");
+  }
   const response = await fetcher(hug + "/oauth/userinfo", {
     headers: {Authorization: "Bearer " + token}, redirect: "error", signal: AbortSignal.timeout(6000),
   });
   if ([400, 401, 403, 404].includes(response.status)) fail(401, "hugging_face_authentication_failed");
   if (!response.ok) fail(503, "identity_verification_unavailable");
   const profile = await response.json();
-  if (typeof profile.sub !== "string" || !profile.sub || profile.sub.length > 256) fail(401, "invalid_account_identity");
+  if (typeof profile.sub !== "string" || !profile.sub || profile.sub.length > 256) {
+    fail(401, "hugging_face_identity_required");
+  }
   return {issuer: hug, subject: profile.sub,
     name: publicName.test(profile.preferred_username ?? "") ? profile.preferred_username : undefined,
     verifiedEmail: profile.email_verified === true && typeof profile.email === "string" ? profile.email : undefined};
